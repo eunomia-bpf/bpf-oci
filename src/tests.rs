@@ -1,6 +1,10 @@
 use oci_distribution::annotations;
 
-use crate::{parse_annotations, parse_annotations_and_insert_image_title};
+use oci_distribution::manifest;
+
+use crate::{
+    build_wasm_image, parse_annotations, parse_annotations_and_insert_image_title, ConfigMediaType,
+};
 
 #[test]
 fn simple_annotations_test_1() {
@@ -43,4 +47,36 @@ fn test_with_title_insertion_2() {
         ret.get(&annotations::ORG_OPENCONTAINERS_IMAGE_TITLE.to_owned()),
         Some(&"module-name-1".to_owned())
     );
+}
+
+#[test]
+fn wasm_config_media_type_is_the_default() {
+    assert_eq!(ConfigMediaType::default(), ConfigMediaType::Wasm);
+    let (layers, config, image_manifest) = build_wasm_image(None, b"module", ConfigMediaType::Wasm);
+    assert_eq!(config.media_type, manifest::WASM_CONFIG_MEDIA_TYPE);
+    assert_eq!(
+        image_manifest.config.media_type,
+        manifest::WASM_CONFIG_MEDIA_TYPE
+    );
+    assert_eq!(layers.len(), 1);
+    assert_eq!(layers[0].media_type, manifest::WASM_LAYER_MEDIA_TYPE);
+}
+
+#[test]
+fn oci_image_config_media_type_for_containerd() {
+    let (layers, config, image_manifest) =
+        build_wasm_image(None, b"module", ConfigMediaType::OciImage);
+    assert_eq!(config.media_type, manifest::IMAGE_CONFIG_MEDIA_TYPE);
+    assert_eq!(
+        image_manifest.config.media_type,
+        "application/vnd.oci.image.config.v1+json"
+    );
+    // The module stays a wasm layer, so pull_wasm_image still finds it
+    assert_eq!(layers.len(), 1);
+    assert_eq!(layers[0].media_type, manifest::WASM_LAYER_MEDIA_TYPE);
+    assert_eq!(
+        image_manifest.layers[0].media_type,
+        manifest::WASM_LAYER_MEDIA_TYPE
+    );
+    assert_eq!(layers[0].data, b"module");
 }

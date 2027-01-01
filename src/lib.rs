@@ -43,15 +43,33 @@ pub async fn pull_wasm_image(
     Ok(out)
 }
 
-pub async fn push_wasm_image(
-    auth: &RegistryAuth,
-    reference: &Reference,
+/// Media type written to the config descriptor of a pushed image
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConfigMediaType {
+    /// `application/vnd.wasm.config.v1+json`, the type used so far
+    #[default]
+    Wasm,
+    /// `application/vnd.oci.image.config.v1+json`, the type containerd
+    /// expects when it pulls an image for a runtime shim
+    OciImage,
+}
+
+impl ConfigMediaType {
+    /// The media type string written to the manifest
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ConfigMediaType::Wasm => manifest::WASM_CONFIG_MEDIA_TYPE,
+            ConfigMediaType::OciImage => manifest::IMAGE_CONFIG_MEDIA_TYPE,
+        }
+    }
+}
+
+/// Build the layers, config and manifest that `push_wasm_image_with_config_media_type` pushes
+pub(crate) fn build_wasm_image(
     annotations: Option<HashMap<String, String>>,
     module: &[u8],
-    client: Option<&mut Client>,
-) -> Result<()> {
-    let mut local_client = Client::default();
-    let client = client.unwrap_or(&mut local_client);
+    config_media_type: ConfigMediaType,
+) -> (Vec<ImageLayer>, Config, manifest::OciImageManifest) {
     let layers = vec![ImageLayer::new(
         module.to_vec(),
         manifest::WASM_LAYER_MEDIA_TYPE.to_string(),
@@ -60,9 +78,45 @@ pub async fn push_wasm_image(
     let config = Config {
         annotations: None,
         data: b"{}".to_vec(),
-        media_type: manifest::WASM_CONFIG_MEDIA_TYPE.to_string(),
+        media_type: config_media_type.as_str().to_string(),
     };
     let image_manifest = manifest::OciImageManifest::build(&layers, &config, annotations);
+    (layers, config, image_manifest)
+}
+
+/// Push a wasm image to the registry, with the wasm config media type
+pub async fn push_wasm_image(
+    auth: &RegistryAuth,
+    reference: &Reference,
+    annotations: Option<HashMap<String, String>>,
+    module: &[u8],
+    client: Option<&mut Client>,
+) -> Result<()> {
+    push_wasm_image_with_config_media_type(
+        auth,
+        reference,
+        annotations,
+        module,
+        client,
+        ConfigMediaType::Wasm,
+    )
+    .await
+}
+
+/// Push a wasm image to the registry, choosing the media type of its config
+/// descriptor. `ConfigMediaType::OciImage` makes the image pullable by containerd.
+/// `pull_wasm_image` reads images pushed with either type.
+pub async fn push_wasm_image_with_config_media_type(
+    auth: &RegistryAuth,
+    reference: &Reference,
+    annotations: Option<HashMap<String, String>>,
+    module: &[u8],
+    client: Option<&mut Client>,
+    config_media_type: ConfigMediaType,
+) -> Result<()> {
+    let mut local_client = Client::default();
+    let client = client.unwrap_or(&mut local_client);
+    let (layers, config, image_manifest) = build_wasm_image(annotations, module, config_media_type);
     client
         .push(reference, &layers, config, auth, Some(image_manifest))
         .await
